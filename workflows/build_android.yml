@@ -1,0 +1,124 @@
+name: Build Zenith APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Créer le projet Expo
+        run: |
+          npx --yes create-expo-app@latest zenith --template blank
+          cp App.js zenith/App.js
+          cp app.json zenith/app.json
+
+      - name: Générer l'icône de l'application
+        run: |
+          mkdir -p /tmp/icons zenith/assets
+          cd /tmp/icons
+          npm init -y > /dev/null
+          npm install sharp
+          cat > make-icons.js <<'EOF'
+          // Icône de Zenith aux couleurs de l'appli : fond sombre + halo vert + disque vert avec notes (comme le logo de l'accueil)
+          const sharp = require('sharp');
+          const fs = require('fs');
+          const out = process.argv[2] || 'assets';
+          fs.mkdirSync(out, { recursive: true });
+
+          const GREEN = '#1ED760';
+          const BG = '#08080C';
+          const defs = `
+            <defs>
+              <linearGradient id="bg" x1="0.5" y1="0" x2="0.5" y2="1">
+                <stop offset="0" stop-color="#14502f"/>
+                <stop offset="0.65" stop-color="#0a1c13"/>
+                <stop offset="1" stop-color="${BG}"/>
+              </linearGradient>
+              <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+                <stop offset="0" stop-color="${GREEN}" stop-opacity="0.5"/>
+                <stop offset="1" stop-color="${GREEN}" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="disc" x1="0.2" y1="0" x2="0.8" y2="1">
+                <stop offset="0" stop-color="#4dee8b"/>
+                <stop offset="1" stop-color="${GREEN}"/>
+              </linearGradient>
+              <filter id="sh" x="-30%" y="-30%" width="160%" height="160%">
+                <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#000000" flood-opacity="0.45"/>
+              </filter>
+            </defs>`;
+          const bg = `<rect width="1024" height="1024" fill="url(#bg)"/><circle cx="512" cy="512" r="420" fill="url(#glow)"/>`;
+          const notes = (c) => `
+            <g transform="translate(512 512) scale(1.12) translate(-522 -526)" fill="${c}" stroke="${c}" stroke-width="14" stroke-linejoin="round" stroke-linecap="round">
+              <ellipse cx="424" cy="648" rx="54" ry="42" transform="rotate(-22 424 648)"/>
+              <ellipse cx="608" cy="602" rx="54" ry="42" transform="rotate(-22 608 602)"/>
+              <rect x="462" y="412" width="26" height="236" stroke="none"/>
+              <rect x="646" y="366" width="26" height="236" stroke="none"/>
+              <path d="M462 412 L672 362 L672 430 L462 480 Z"/>
+            </g>`;
+          const disc = `<circle cx="512" cy="512" r="266" fill="url(#disc)" filter="url(#sh)"/>`;
+          const mark = disc + notes(BG);
+          const mono = `<circle cx="512" cy="512" r="266" fill="none" stroke="#ffffff" stroke-width="34"/>` + notes('#ffffff');
+          const svg = (inner) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${defs}${inner}</svg>`);
+
+          (async () => {
+            await sharp(svg(bg + mark)).png().toFile(`${out}/icon.png`);
+            await sharp(svg(bg)).png().toFile(`${out}/adaptive-bg.png`);
+            await sharp(svg(mark)).png().toFile(`${out}/adaptive-icon.png`);
+            await sharp(svg(mono)).png().toFile(`${out}/adaptive-mono.png`);
+            console.log('icônes générées dans', out);
+          })();
+          EOF
+          node make-icons.js "$GITHUB_WORKSPACE/zenith/assets"
+
+      - name: Installer les dépendances
+        working-directory: zenith
+        run: |
+          npm install
+          npx expo install @expo/vector-icons expo-build-properties expo-file-system expo-linear-gradient @react-native-async-storage/async-storage expo-document-picker expo-sharing expo-linking expo-constants react-native-safe-area-context
+          npm install react-native-audio-pro
+
+      - name: Générer le projet Android
+        working-directory: zenith
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Compiler l'APK
+        working-directory: zenith/android
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon --console=plain 2>&1 | tee ../build.log
+
+      - name: Afficher la cause de l'erreur
+        if: failure()
+        run: |
+          echo "=============== CAUSE DE L'ERREUR ==============="
+          grep -n -A 25 "What went wrong" zenith/build.log | head -60 || true
+          echo "=============== ERREURS JS / KOTLIN ==============="
+          grep -n -E "Unable to resolve|SyntaxError|error:|Error:|e: file" zenith/build.log | head -30 || true
+          echo "=============== FIN DU JOURNAL ==============="
+          tail -40 zenith/build.log
+
+      - name: Publier l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zenith-APK
+          path: zenith/android/app/build/outputs/apk/release/*.apk
