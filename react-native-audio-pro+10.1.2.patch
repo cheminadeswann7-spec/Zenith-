@@ -1,0 +1,48 @@
+diff --git a/node_modules/react-native-audio-pro/android/src/main/java/dev/rnap/reactnativeaudiopro/AudioProPlaybackService.kt b/node_modules/react-native-audio-pro/android/src/main/java/dev/rnap/reactnativeaudiopro/AudioProPlaybackService.kt
+index c1e3386..de0cc41 100644
+--- a/node_modules/react-native-audio-pro/android/src/main/java/dev/rnap/reactnativeaudiopro/AudioProPlaybackService.kt
++++ b/node_modules/react-native-audio-pro/android/src/main/java/dev/rnap/reactnativeaudiopro/AudioProPlaybackService.kt
+@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
+ import androidx.core.os.bundleOf
+ import androidx.media3.common.AudioAttributes
+ import androidx.media3.common.C
++import androidx.media3.common.ForwardingPlayer
+ import androidx.media3.common.Player
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.datasource.DefaultDataSource
+@@ -222,8 +223,34 @@ open class AudioProPlaybackService : MediaLibraryService() {
+ 		player.repeatMode = Player.REPEAT_MODE_OFF
+ 		player.addAnalyticsListener(EventLogger())
+ 
++		// Zenith: Android Auto / Bluetooth (AVRCP) envoient les commandes standard suivant/précédent.
++		// On les rend disponibles et on les renvoie vers JavaScript (REMOTE_NEXT / REMOTE_PREV).
++		val sessionPlayer = object : ForwardingPlayer(player) {
++			override fun getAvailableCommands(): Player.Commands =
++				super.getAvailableCommands().buildUpon()
++					.add(Player.COMMAND_SEEK_TO_NEXT)
++					.add(Player.COMMAND_SEEK_TO_PREVIOUS)
++					.add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
++					.add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
++					.build()
++
++			override fun isCommandAvailable(command: Int): Boolean =
++				when (command) {
++					Player.COMMAND_SEEK_TO_NEXT,
++					Player.COMMAND_SEEK_TO_PREVIOUS,
++					Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
++					Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
++					else -> super.isCommandAvailable(command)
++				}
++
++			override fun seekToNext() { AudioProController.emitNext() }
++			override fun seekToNextMediaItem() { AudioProController.emitNext() }
++			override fun seekToPrevious() { AudioProController.emitPrev() }
++			override fun seekToPreviousMediaItem() { AudioProController.emitPrev() }
++		}
++
+ 		mediaLibrarySession =
+-			MediaLibrarySession.Builder(this, player, createLibrarySessionCallback())
++			MediaLibrarySession.Builder(this, sessionPlayer, createLibrarySessionCallback())
+ 				.also { builder -> getSessionActivityIntent()?.let { builder.setSessionActivity(it) } }
+ 				.build()
+ 				.also { mediaLibrarySession ->
